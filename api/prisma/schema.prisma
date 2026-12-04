@@ -31,6 +31,7 @@ model Crawl {
   startUrl  String
   status    CrawlStatus @default(PENDING)
   maxDepth  Int         @default(0)
+  maxPages  Int         @default(50)
   createdAt DateTime    @default(now())
   updatedAt DateTime    @updatedAt
 

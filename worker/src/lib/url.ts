@@ -9,9 +9,9 @@ export async function registerUrl(
   try {
     return await prisma.$transaction(async (tx) => {
       const crawls = await tx.$queryRaw<
-        Array<{ id: string; status: string }>
+        Array<{ id: string; status: string; maxPages: number }>
       >`
-        SELECT "id", "status"
+        SELECT "id", "status", "maxPages"
         FROM "Crawl"
         WHERE "id" = ${crawlId}
         FOR UPDATE
@@ -31,6 +31,20 @@ export async function registerUrl(
           created: false,
           url: null,
           crawlTerminal: true,
+          pageLimitReached: false,
+        };
+      }
+
+      const urlCount = await tx.url.count({
+        where: { crawlId },
+      });
+
+      if (urlCount >= crawl.maxPages) {
+        return {
+          created: false,
+          url: null,
+          crawlTerminal: false,
+          pageLimitReached: true,
         };
       }
 
@@ -47,6 +61,7 @@ export async function registerUrl(
         created: true,
         url,
         crawlTerminal: false,
+        pageLimitReached: false,
       };
     });
   } catch (error: unknown) {
@@ -60,6 +75,7 @@ export async function registerUrl(
         created: false,
         url: null,
         crawlTerminal: false,
+        pageLimitReached: false,
       };
     }
 

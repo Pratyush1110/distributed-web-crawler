@@ -309,6 +309,24 @@ const worker = new Worker(
       return;
     }
 
+
+    // Fetch crawl configuration once, not once per discovered link.
+    const crawlConfig = await prisma.crawl.findUnique({
+      where: {
+        id: job.data.crawlId,
+      },
+      select: {
+        startUrl: true,
+        maxPages: true,
+      },
+    });
+
+    if (!crawlConfig) {
+      throw new Error(`Crawl not found: ${job.data.crawlId}`);
+    }
+
+    const allowedHostname = new URL(crawlConfig.startUrl).hostname;
+
     const links = extractLinks(result.body);
 
     logger.info("links_extracted", {
@@ -326,6 +344,19 @@ const worker = new Worker(
         continue;
       }
 
+      // Skip links outside the starting hostname.
+      const discoveredHostname = new URL(normalizedUrl).hostname;
+
+      if (discoveredHostname !== allowedHostname) {
+        logger.info("external_url_skipped", {
+          crawlId: job.data.crawlId,
+          url: normalizedUrl,
+          allowedHostname,
+        });
+
+        continue;
+      }
+
       const registration = await registerUrl(
         job.data.crawlId,
         normalizedUrl,
@@ -336,6 +367,15 @@ const worker = new Worker(
         logger.info("discovery_stopped_terminal_crawl", {
           crawlId: job.data.crawlId,
           url: normalizedUrl,
+        });
+        break;
+      }
+
+      if (registration.pageLimitReached) {
+        logger.info("discovery_stopped_page_limit", {
+          crawlId: job.data.crawlId,
+          url: normalizedUrl,
+          maxPages: crawlConfig.maxPages,
         });
         break;
       }
@@ -359,6 +399,7 @@ const worker = new Worker(
         depth: job.data.depth + 1,
       });
     }
+
 
     await prisma.url.update({
       where: {
