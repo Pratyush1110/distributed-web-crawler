@@ -12,6 +12,94 @@ app.get("/health", async () => {
   return { status: "ok" };
 });
 
+app.get("/search", async (request, reply) => {
+  const { q, limit } = request.query as {
+    q?: unknown;
+    limit?: unknown;
+  };
+
+  // Validate the search query.
+  if (typeof q !== "string" || q.trim().length === 0) {
+    return reply.status(400).send({
+      error: "q query parameter is required",
+    });
+  }
+
+  const searchTerm = q.trim();
+
+  if (searchTerm.length > 200) {
+    return reply.status(400).send({
+      error: "Search query must not exceed 200 characters",
+    });
+  }
+
+  // Default to 10 results; maximum 50.
+  let resultLimit = 10;
+
+  if (limit !== undefined) {
+    if (typeof limit !== "string" || !/^\d+$/.test(limit)) {
+      return reply.status(400).send({
+        error: "limit must be a positive integer",
+      });
+    }
+
+    const parsedLimit = Number(limit);
+
+    if (parsedLimit < 1 || parsedLimit > 50) {
+      return reply.status(400).send({
+        error: "limit must be between 1 and 50",
+      });
+    }
+
+    resultLimit = parsedLimit;
+  }
+
+  const results = await prisma.$queryRaw<
+    Array<{
+      id: string;
+      title: string | null;
+      url: string;
+      statusCode: number;
+      relevance: number;
+      snippet: string;
+    }>
+  >`
+    WITH search_query AS (
+      SELECT plainto_tsquery('english', ${searchTerm}) AS query
+    )
+    SELECT
+      p.id,
+      CASE
+          WHEN p.title IS NULL THEN NULL
+          ELSE BTRIM(
+              REGEXP_REPLACE(p.title, '[[:space:]]+', ' ', 'g')
+          )
+      END AS title,
+      u."normalizedUrl" AS url,
+      p."statusCode" AS "statusCode",
+      ts_rank(p.search_vector, search_query.query) AS relevance,
+      ts_headline(
+        'english',
+        p."textContent",
+        search_query.query,
+        'StartSel=[, StopSel=], MaxWords=25, MinWords=10'
+      ) AS snippet
+    FROM "Page" p
+    JOIN "Url" u ON u.id = p."urlId"
+    CROSS JOIN search_query
+    WHERE p.search_vector @@ search_query.query
+    ORDER BY relevance DESC, p."fetchedAt" DESC
+    LIMIT ${resultLimit}
+  `;
+
+  return reply.send({
+    query: searchTerm,
+    count: results.length,
+    results,
+  });
+});
+
+
 app.post("/crawl", async (request, reply) => {
   const body = request.body as {
     startUrl?: unknown;

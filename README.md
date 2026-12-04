@@ -219,6 +219,8 @@ erDiagram
         int statusCode
         string title
         string content
+        string textContent
+        tsvector searchVector
         string contentType
     }
     CrawlError {
@@ -252,6 +254,7 @@ erDiagram
 - Retry strategy with transient/permanent error classification and exponential backoff
 - Dead-letter queue (`crawlDLQ`) for terminally failed URLs
 - Persistent storage of fetched pages (status code, title, content type, body)
+- PostgreSQL full-text search over extracted page text, with title-weighted relevance ranking, automatic search-vector updates, and a GIN index
 - Structured JSON worker logs
 - Prometheus metrics: pages, failures, HTTP outcomes and latency, job duration, queue depth, plus Node.js runtime metrics
 - Graceful worker shutdown
@@ -353,6 +356,7 @@ In the worker terminal you should see `job_received`, `url_fetched`, `page_saved
 | `GET` | `/health` | Liveness check, returns `{"status":"ok"}` |
 | `POST` | `/crawl` | Start a crawl |
 | `GET` | `/crawl/:id` | Crawl status and progress counts |
+| `GET` | `/search` | Search crawled pages using PostgreSQL full-text search |
 
 ### `POST /crawl`
 
@@ -386,6 +390,47 @@ curl http://127.0.0.1:3000/crawl/<crawlId>
 `status` is one of `pending`, `running`, `completed`, `failed`. A crawl finishes as `failed` if at least one URL ended in `FAILED` (including URLs blocked by `robots.txt`). Unknown IDs return `404`.
 
 Counts are read from PostgreSQL at request time while workers keep writing, so they are eventually consistent: a response is a snapshot and can lag in-flight work. `pagesQueued` counts URLs that are registered but not yet picked up (`PENDING`), not URLs currently being fetched.
+
+### `GET /search`
+
+Searches stored pages using PostgreSQL full-text search. Titles receive higher relevance weight than page content.
+
+| Parameter | Type | Rules |
+| --- | --- | --- |
+| `q` | string | Required, 1–200 characters |
+| `limit` | integer | Optional, 1–50. Defaults to 10 |
+
+```bash
+curl -G "http://127.0.0.1:3000/search" \
+  --data-urlencode "q=distributed systems" \
+  --data-urlencode "limit=10"
+```
+
+Example response:
+
+```json
+{
+  "query": "travel books",
+  "count": 1,
+  "results": [
+    {
+      "id": "page-id",
+      "title": "Travel | Books to Scrape - Sandbox",
+      "url": "https://books.toscrape.com/catalogue/category/books/travel_2/index.html",
+      "statusCode": 200,
+      "relevance": 0.9997415,
+      "snippet": "[Books] [Travel] Mystery Historical Fiction"
+    }
+  ]
+}
+```
+
+- Results are ordered by relevance using PostgreSQL `ts_rank()`.
+- Matching terms are highlighted in snippets.
+- An empty or missing query returns `400`.
+- Invalid limits return `400`.
+- No matching pages returns `200` with an empty results array.
+- `count` represents the number of results returned, subject to the requested limit.
 
 ## Observability
 

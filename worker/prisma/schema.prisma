@@ -56,6 +56,8 @@ model Page {
   statusCode  Int
   title       String?
   content     String
+  textContent String   @default("")
+  searchVector Unsupported("tsvector")? @map("search_vector")
   contentType String?
   fetchedAt   DateTime @default(now())
   url         Url      @relation(fields: [urlId], references: [id])

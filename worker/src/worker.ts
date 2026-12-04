@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { UnrecoverableError, Worker } from "bullmq";
 import { fetchUrl } from "./lib/http.js";
-import { parseHtml } from "./lib/html.js";
+import { extractText, parseHtml } from "./lib/html.js";
 import { prisma } from "./lib/prisma.js";
 import { registerUrl } from "./lib/url.js";
 import { getCrawlMaxDepth } from "./lib/crawl.js";
@@ -249,6 +249,7 @@ const worker = new Worker(
 
     const $ = parseHtml(result.body);
     const title = $("title").text() || null;
+    const textContent = extractText(result.body);
 
     const urlRecord = await prisma.url.findUnique({
       where: {
@@ -276,12 +277,14 @@ const worker = new Worker(
           statusCode: result.statusCode,
           title,
           content: result.body,
+          textContent,
           contentType: result.contentType,
         },
         update: {
           statusCode: result.statusCode,
           title,
           content: result.body,
+          textContent,
           contentType: result.contentType,
           fetchedAt: new Date(),
         },
