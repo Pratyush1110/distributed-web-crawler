@@ -16,6 +16,10 @@ export function isTransientNetworkError(error: unknown): boolean {
     return false;
   }
 
+  if (error.name === "TimeoutError") {
+    return true;
+  }
+
   const transientErrorCodes = new Set([
     "ECONNRESET",
     "ECONNREFUSED",

@@ -558,6 +558,50 @@ Worker 3:
 
 Each worker exposes metrics at `/metrics` on its assigned port.
 
+## Failure Testing
+
+The crawler was tested under multiple failure scenarios to verify job recovery, retry handling, and worker reliability.
+
+### 1. Worker Crash During Processing
+- Started a crawl and intentionally terminated the worker while it was processing a job.
+- BullMQ detected the stalled job and redelivered it to another available worker.
+- The replacement worker successfully fetched and persisted the page.
+- Verified that the recovered job completed successfully.
+
+### 2. Redis Failure and Recovery
+- Stopped the Redis container while workers were running.
+- Observed Redis connection errors from the workers.
+- Restarted Redis and verified that workers reconnected and processed subsequent jobs successfully.
+- Note: This test verified worker reconnection, not guaranteed recovery of jobs submitted during the Redis outage.
+
+### 3. Website Timeout
+- Configured a 15-second HTTP request timeout using `AbortSignal.timeout()`.
+- Classified timeout errors as transient failures.
+- Verified three attempts with exponential backoff.
+- After exhausting retries, the URL was marked as failed and the job was moved to the dead-letter queue.
+
+### 4. Intentional Worker Crash
+- Introduced a temporary crash condition to terminate a worker immediately after it received a job.
+- BullMQ detected the stalled job and redelivered it to another worker.
+- Verified that the replacement worker processed the same job successfully.
+
+### 5. Duplicate Crawl Submissions
+- Submitted two crawl requests for the same starting URL.
+- Verified that the API generated separate crawl IDs and processed both requests independently.
+- Both crawls completed successfully with one page crawled each.
+
+### Results
+
+| Test | Result |
+|---|---|
+| Worker crash recovery | Passed |
+| Redis reconnection | Passed |
+| HTTP timeout and retries | Passed |
+| Intentional crash recovery | Passed |
+| Duplicate submissions | Passed |
+
+These tests validate the crawler's fault-tolerance mechanisms, retry strategy, and ability to recover from worker failures.
+
 ## Configuration
 
 Each service reads its own `.env` file. Never commit real `.env` files or credentials.

@@ -25,6 +25,7 @@ export async function fetchUrl(
         "User-Agent": options.userAgent,
       }
       : undefined,
+    signal: AbortSignal.timeout(15000),
   });
 
   if (!response.ok) {
