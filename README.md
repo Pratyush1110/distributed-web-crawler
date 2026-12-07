@@ -11,15 +11,21 @@
   <img alt="BullMQ" src="https://img.shields.io/badge/Queue-BullMQ-E5352C">
   <img alt="Redis" src="https://img.shields.io/badge/Redis-ioredis-DC382D?logo=redis&logoColor=white">
   <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-Prisma_7-4169E1?logo=postgresql&logoColor=white">
+  <img alt="Search" src="https://img.shields.io/badge/Search-PostgreSQL-4169E1?logo=postgresql&logoColor=white">
   <img alt="Prometheus" src="https://img.shields.io/badge/Metrics-Prometheus-E6522C?logo=prometheus&logoColor=white">
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white">
 </p>
 
 <!-- ADD IMAGE: hero demo -->
 <p align="center">
-  <img src="docs/images/demo.gif"
-       alt="Submitting a crawl and watching workers process it"
+  <img src="docs\assets\dist.gif"
+       alt="Submitting a crawl and watching workers process it, then performing a query search"
        width="800">
 </p>
+
+**The above gif is just a preview**
+
+Watch the entire process from crawl submission to query searching here: [Watch the full video demonstration](https://drive.google.com/file/d/1D5qqVZNlnteSb8SFvJFllm-AMJXYgW1k/view?usp=drive_link)
 
 ## Contents
 
@@ -27,7 +33,8 @@
 - [Architecture](#architecture)
 - [Key design decisions](#key-design-decisions)
 - [Features](#features)
-- [Quickstart](#quickstart)
+- [Quickstart (Docker Compose)](#quickstart-docker-compose)
+- [Local development](#local-development-without-docker-compose)
 - [API reference](#api-reference)
 - [Observability](#observability)
 - [Graceful shutdown](#graceful-shutdown)
@@ -41,7 +48,7 @@
 Crawling looks simple until several workers hit the same sites at once. This project focuses on the backend problems that show up in that setting:
 
 - **Correctness under concurrency:** URL deduplication and crawl-completion detection that stay consistent when many workers run in parallel.
-- **Being a good citizen:** `robots.txt` enforcement and rate limiting that are shared across all workers, not per process.
+- **Following regulations:** `robots.txt` enforcement and rate limiting that are shared across all workers, not per process.
 - **Failure handling:** transient vs. permanent error classification, bounded retries with exponential backoff, and a dead-letter queue.
 - **Operability:** structured JSON logs, Prometheus metrics for throughput, latency, errors and queue depth, and a worker that shuts down cleanly on `SIGTERM`.
 - **Clean service boundaries:** a thin HTTP API that only validates and enqueues, and stateless workers that do the heavy lifting.
@@ -55,74 +62,114 @@ Crawling looks simple until several workers hit the same sites at once. This pro
 flowchart TD
 
 subgraph group_api["Crawl API"]
-  node_crawl_api["Crawl API<br/>[server.ts]"]
-  node_api_url["URL Normalization<br/>[url.ts]"]
-  node_crawl_db[("Crawl Database<br/>[prisma.ts]")]
+  node_api_server["HTTP API<br/>[server.ts]"]
+  node_api_url["URL Normalizer<br/>[url.ts]"]
+  node_api_queue["Queue Producer<br/>[queue.ts]"]
 end
 
-subgraph group_orchestration["Worker Orchestration"]
-  node_worker["Crawler Worker<br/>[worker.ts]"]
+subgraph group_worker["Worker Crawl Runtime"]
+  node_worker_entry["Job Worker<br/>[worker.ts]"]
   node_url_registry["URL Registry<br/>[url.ts]"]
-  node_depth_control["Depth Control<br/>[crawl.ts]"]
+  node_crawl_depth["Depth Control<br/>[crawl.ts]"]
+  node_crawl_status["Crawl Finalizer<br/>[crawl-status.ts]"]
+  node_http_fetch["HTTP Fetcher<br/>[http.ts]"]
+  node_html_parser["HTML Parser<br/>[html.ts]"]
+  node_link_extractor["Link Extractor<br/>[links.ts]"]
+  node_link_discovery["Link Resolver<br/>[discovery.ts]"]
+  node_worker_url["URL Normalizer<br/>[normalize-url.ts]"]
 end
 
 subgraph group_policy["Crawl Policies"]
-  node_robots_gate["Robots Gate<br/>[robots.ts]"]
-  node_robots_parser["Robots Parser<br/>[robots-parser.ts]"]
-  node_rate_limiter["Rate Limiter<br/>[rate-limit.ts]"]
+  node_robots_gate["Robots Service<br/>[robots.ts]"]
+  node_robots_parser["Robots Rules<br/>[robots-parser.ts]"]
+  node_rate_limiter["Domain Rate Limiter<br/>[rate-limit.ts]"]
+  node_retry_policy["Retry Classifier<br/>[retry.ts]"]
 end
 
-subgraph group_discovery["Page Discovery"]
-  node_html_parser["HTML Parser<br/>[html.ts]"]
-  node_link_extractor["Link Extraction<br/>[links.ts]"]
-  node_url_discovery["URL Discovery<br/>[discovery.ts]"]
-end
-
-subgraph group_infrastructure["Runtime Infrastructure"]
-  node_job_queue["Crawl Queue<br/>[queue.ts]"]
-  node_http_fetcher["HTTP Fetcher<br/>[http.ts]"]
-  node_retry_policy["Retry Policy<br/>[retry.ts]"]
+subgraph group_ops["Operations"]
   node_dead_letter["Dead Letter Queue<br/>[dlq.ts]"]
+  node_worker_queue["Crawl Queue<br/>[queue.ts]"]
+  node_database[("PostgreSQL")]
   node_redis[("Redis")]
+  node_prom_metrics["Metrics Registry<br/>[metrics.ts]"]
+  node_metrics_endpoint["Metrics Endpoint<br/>[metrics-server.ts]"]
+  node_logger["Structured Logger<br/>[logger.ts]"]
 end
 
 node_client(("Crawler Client"))
-node_web(("Websites"))
+node_target_sites(("Target Websites"))
+node_metrics_scraper(("Prometheus Scraper"))
 
-node_client -->|"submits crawl"| node_crawl_api
-node_crawl_api -->|"normalizes URL"| node_api_url
-node_crawl_api -->|"creates crawl"| node_crawl_db
-node_crawl_api -->|"enqueues seed"| node_job_queue
-node_job_queue -->|"stores jobs"| node_redis
-node_job_queue -->|"dispatches jobs"| node_worker
-node_worker -->|"registers URL"| node_url_registry
-node_worker -->|"reads depth"| node_depth_control
-node_worker -->|"checks robots"| node_robots_gate
-node_robots_gate -->|"fetches robots"| node_http_fetcher
-node_robots_gate -->|"parses rules"| node_robots_parser
+node_client -->|"submits requests"| node_api_server
+node_api_server -->|"normalizes seed"| node_api_url
+node_api_server -->|"creates and reads"| node_database
+node_api_server -->|"enqueues seed"| node_api_queue
+node_api_queue -->|"stores jobs"| node_redis
+node_worker_queue -->|"stores jobs"| node_redis
+node_worker_queue -->|"dispatches jobs"| node_worker_entry
+node_worker_entry -->|"updates crawl state"| node_database
+node_worker_entry -->|"registers URLs"| node_url_registry
+node_worker_entry -->|"reads depth limit"| node_crawl_depth
+node_worker_entry -->|"gets robots rules"| node_robots_gate
+node_worker_entry -->|"checks URL rules"| node_robots_parser
+node_robots_gate -->|"fetches robots"| node_http_fetch
+node_robots_gate -->|"parses directives"| node_robots_parser
 node_robots_gate -->|"caches rules"| node_redis
-node_worker -->|"waits per domain"| node_rate_limiter
-node_rate_limiter -->|"claims slot"| node_redis
-node_worker -->|"fetches page"| node_http_fetcher
-node_http_fetcher -->|"requests content"| node_web
-node_worker -->|"classifies errors"| node_retry_policy
-node_worker -->|"records failures"| node_dead_letter
+node_worker_entry -->|"waits for slot"| node_rate_limiter
+node_rate_limiter -->|"claims shared slot"| node_redis
+node_worker_entry -->|"fetches page"| node_http_fetch
+node_http_fetch -->|"requests content"| node_target_sites
+node_worker_entry -->|"classifies failures"| node_retry_policy
+node_worker_entry -->|"records terminal failure"| node_dead_letter
 node_dead_letter -->|"stores failures"| node_redis
-node_worker -->|"parses HTML"| node_html_parser
-node_worker -->|"extracts links"| node_link_extractor
-node_worker -->|"resolves links"| node_url_discovery
-node_worker -->|"enqueues links"| node_job_queue
+node_worker_entry -->|"parses response"| node_html_parser
+node_worker_entry -->|"extracts links"| node_link_extractor
+node_worker_entry -->|"resolves links"| node_link_discovery
+node_link_discovery -->|"normalizes links"| node_worker_url
+node_worker_entry -->|"enqueues child jobs"| node_worker_queue
+node_worker_entry -->|"saves pages"| node_database
+node_worker_entry -->|"checks completion"| node_crawl_status
+node_api_server -->|"searches indexed pages"| node_database
+node_worker_entry -->|"records measurements"| node_prom_metrics
+node_metrics_endpoint -->|"serves metrics"| node_prom_metrics
+node_metrics_scraper -.->|"scrapes metrics"| node_metrics_endpoint
+node_worker_entry -->|"starts endpoint"| node_metrics_endpoint
+node_worker_entry -->|"writes structured logs"| node_logger
 
+click node_api_server "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/api/src/server.ts"
+click node_api_url "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/api/src/lib/url.ts"
+click node_api_queue "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/api/src/lib/queue.ts"
+click node_worker_entry "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/worker.ts"
+click node_url_registry "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/url.ts"
+click node_crawl_depth "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/crawl.ts"
+click node_crawl_status "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/crawl-status.ts"
+click node_http_fetch "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/http.ts"
+click node_html_parser "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/html.ts"
+click node_link_extractor "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/links.ts"
+click node_link_discovery "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/discovery.ts"
+click node_worker_url "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/normalize-url.ts"
+click node_robots_gate "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/robots.ts"
+click node_robots_parser "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/robots-parser.ts"
+click node_rate_limiter "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/rate-limit.ts"
+click node_retry_policy "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/retry.ts"
+click node_dead_letter "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/dlq.ts"
+click node_worker_queue "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/queue.ts"
+click node_prom_metrics "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/metrics.ts"
+click node_metrics_endpoint "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/metrics-server.ts"
+click node_logger "https://github.com/pratyush1110/distributed-web-crawler/blob/mvp/basic-crawler/worker/src/lib/logger.ts"
+
+classDef toneNeutral fill:#f8fafc,stroke:#334155,stroke-width:1.5px,color:#0f172a
 classDef toneBlue fill:#dbeafe,stroke:#2563eb,stroke-width:1.5px,color:#172554
 classDef toneAmber fill:#fef3c7,stroke:#d97706,stroke-width:1.5px,color:#78350f
 classDef toneMint fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px,color:#14532d
 classDef toneRose fill:#ffe4e6,stroke:#e11d48,stroke-width:1.5px,color:#881337
 classDef toneIndigo fill:#e0e7ff,stroke:#4f46e5,stroke-width:1.5px,color:#312e81
-class node_crawl_api,node_api_url,node_crawl_db,node_client toneBlue
-class node_worker,node_url_registry,node_depth_control toneAmber
-class node_robots_gate,node_robots_parser,node_rate_limiter toneMint
-class node_html_parser,node_link_extractor,node_url_discovery toneRose
-class node_job_queue,node_http_fetcher,node_retry_policy,node_dead_letter,node_redis,node_web toneIndigo
+classDef toneTeal fill:#ccfbf1,stroke:#0f766e,stroke-width:1.5px,color:#134e4a
+class node_api_server,node_api_url,node_api_queue,node_client toneBlue
+class node_worker_entry,node_url_registry,node_crawl_depth,node_crawl_status,node_http_fetch,node_html_parser,node_link_extractor,node_link_discovery,node_worker_url toneAmber
+class node_robots_gate,node_robots_parser,node_rate_limiter,node_retry_policy toneMint
+class node_dead_letter,node_worker_queue,node_database,node_redis,node_prom_metrics,node_metrics_endpoint,node_logger toneRose
+class node_target_sites,node_metrics_scraper toneIndigo
 ```
 
 ### Life of a crawl job
@@ -230,6 +277,14 @@ erDiagram
     }
 ```
 
+### Docker Deployment
+
+The application runs as a containerized system using Docker Compose.
+The deployment supports multiple worker replicas processing crawl jobs
+concurrently.
+
+![Docker services running](docs/assets/docker-services.png)
+
 ## Key design decisions
 
 | Concern | Approach |
@@ -259,7 +314,123 @@ erDiagram
 - Prometheus metrics: pages, failures, HTTP outcomes and latency, job duration, queue depth, plus Node.js runtime metrics
 - Graceful worker shutdown
 
-## Quickstart
+## Quickstart (Docker Compose)
+
+**Prerequisites:** Git and Docker Desktop with Docker Compose v2 (or Docker Engine with the Compose plugin).
+
+**1. Clone the repository**
+
+```cmd
+git clone https://github.com/Pratyush1110/distributed-web-crawler.git
+cd distributed-web-crawler
+```
+
+**2. Create the root `.env` file**
+
+Create a file named `.env` in the project root and add your own local PostgreSQL credentials:
+
+```dotenv
+POSTGRES_USER=crawler
+POSTGRES_PASSWORD=replace_with_a_local_password
+POSTGRES_DB=crawler
+```
+
+Use the same password consistently; Docker Compose passes these values to PostgreSQL and constructs the connection string for the API and workers. Do not commit `.env`.
+
+**3. Build and start the services**
+
+```cmd
+docker compose up --build -d
+```
+
+This starts PostgreSQL, Redis, the API, and one worker. The API applies pending Prisma migrations during startup.
+
+Check the containers:
+
+```cmd
+docker compose ps
+```
+
+Check API health:
+
+```cmd
+curl http://localhost:3000/health
+```
+
+Expected response:
+
+```json
+{"status":"ok"}
+```
+
+**4. Scale the worker pool (optional)**
+
+Start three worker replicas:
+
+```cmd
+docker compose up --build --scale worker=3 -d
+```
+
+To inspect worker activity:
+
+```cmd
+docker compose logs -f worker
+```
+
+**5. Submit a crawl**
+
+Windows CMD:
+
+```cmd
+curl -X POST http://localhost:3000/crawl -H "Content-Type: application/json" -d "{\"startUrl\":\"https://books.toscrape.com/\",\"maxDepth\":1}"
+```
+
+The response contains a `crawlId`. Use it to poll progress:
+
+```cmd
+curl http://localhost:3000/crawl/<crawl-id>
+```
+
+Search the pages saved by completed crawls:
+
+```cmd
+curl "http://localhost:3000/search?q=books&limit=5"
+```
+
+**6. Stop the stack**
+
+```cmd
+docker compose down
+```
+
+This stops and removes the containers and network while preserving the PostgreSQL and Redis volumes. Do not use `docker compose down -v` unless you intentionally want to delete the persisted volumes and their data.
+
+### Docker Compose services
+
+| Service | Host port | Notes |
+| --- | ---: | --- |
+| API | `3000` | HTTP API, available at `http://localhost:3000` |
+| Redis | `6379` | Redis queue and shared coordination state |
+| PostgreSQL | `5432` | Persistent database |
+| Worker | Not published | Scale with `--scale worker=N`; metrics port is not published to the host by this Compose configuration |
+
+### Docker Compose scaling verification
+
+The Docker Compose deployment was tested with three worker replicas using `https://books.toscrape.com/` and `maxDepth: 1`.
+
+| Metric | Observed result |
+| --- | ---: |
+| Crawl status | `completed` |
+| Pages crawled | 50 |
+| Pages queued | 0 |
+| Pages failed | 0 |
+| Worker replicas | 3 |
+
+Worker logs confirmed that all three replicas received and processed jobs from the shared BullMQ queue.
+
+---
+
+## Local development (without Docker Compose)
 
 **Prerequisites:** Node.js 24.x (developed and verified on 24.x), npm, Docker, Git.
 
@@ -391,6 +562,13 @@ curl http://127.0.0.1:3000/crawl/<crawlId>
 
 Counts are read from PostgreSQL at request time while workers keep writing, so they are eventually consistent: a response is a snapshot and can lag in-flight work. `pagesQueued` counts URLs that are registered but not yet picked up (`PENDING`), not URLs currently being fetched.
 
+### Crawl Execution
+
+A successful crawl processes pages and updates the crawl status
+as jobs are completed.
+
+![Crawl execution result](docs/assets/crawl-execution.png)
+
 ### `GET /search`
 
 Searches stored pages using PostgreSQL full-text search. Titles receive higher relevance weight than page content.
@@ -431,6 +609,61 @@ Example response:
 - Invalid limits return `400`.
 - No matching pages returns `200` with an empty results array.
 - `count` represents the number of results returned, subject to the requested limit.
+
+### Search Results
+
+The crawler indexes extracted page content in PostgreSQL and supports
+full-text search with ranked results.
+
+![Full-text search results](docs/assets/search-results.png)
+```json
+{
+  "query": "books",
+  "count": 5,
+  "results": [
+    {
+      "id": "6098bf93-cb1c-4e9d-a718-eb705e1ad7b5",
+      "title": "Books | Books to Scrape - Sandbox",
+      "url": "https://books.toscrape.com/catalogue/category/books_1/index.html",
+      "statusCode": 200,
+      "relevance": 0.8186077,
+      "snippet": "[Books] to Scrape We love being scraped! Home [Books] [Books]"
+    },
+    {
+      "id": "ecb12928-6a38-4bd5-bf11-684b72996fcf",
+      "title": "Books | Books to Scrape - Sandbox",
+      "url": "https://books.toscrape.com/catalogue/category/books_1/index.html",
+      "statusCode": 200,
+      "relevance": 0.8186077,
+      "snippet": "[Books] to Scrape We love being scraped! Home [Books] [Books]"
+    },
+    {
+      "id": "ad73215d-dc57-4db7-9329-1b513454c81f",
+      "title": "Books | Books to Scrape - Sandbox",
+      "url": "https://books.toscrape.com/catalogue/category/books_1/index.html",
+      "statusCode": 200,
+      "relevance": 0.8186077,
+      "snippet": "[Books] to Scrape We love being scraped! Home [Books] [Books]"
+    },
+    {
+      "id": "8499e4d7-def1-438d-856a-94753cc5ea87",
+      "title": "Books | Books to Scrape - Sandbox",
+      "url": "https://books.toscrape.com/catalogue/category/books_1/index.html",
+      "statusCode": 200,
+      "relevance": 0.8186077,
+      "snippet": "[Books] to Scrape We love being scraped! Home [Books] [Books]"
+    },
+    {
+      "id": "18e52bf9-94cd-427e-8ab3-4ba2d8f797ae",
+      "title": "Books | Books to Scrape - Sandbox",
+      "url": "https://books.toscrape.com/catalogue/category/books_1/index.html",
+      "statusCode": 200,
+      "relevance": 0.8186077,
+      "snippet": "[Books] to Scrape We love being scraped! Home [Books] [Books]"
+    }
+  ]
+}
+```
 
 ## Observability
 
@@ -604,7 +837,7 @@ These tests validate the crawler's fault-tolerance mechanisms, retry strategy, a
 
 ## Configuration
 
-Each service reads its own `.env` file. Never commit real `.env` files or credentials.
+For local development, each service reads its own `.env` file. Under Docker Compose, the root `.env` supplies the PostgreSQL settings and Compose injects the connection settings into the API and workers. Never commit real `.env` files or credentials.
 
 | Variable | Used by | Description | Default |
 | --- | --- | --- | --- |
@@ -613,19 +846,27 @@ Each service reads its own `.env` file. Never commit real `.env` files or creden
 | `REDIS_PORT` | api, worker | Redis port | `6379` |
 | `METRICS_PORT` | worker | Port for the `/metrics` HTTP server | `9464` |
 | `DOMAIN_RATE_LIMITS` | worker | Per-domain requests per second as `domain:rate,domain:rate`, e.g. `example.com:2,example.org:5` | `1` per domain |
+| `POSTGRES_USER` | Docker Compose | PostgreSQL user passed to the database container | required in root `.env` |
+| `POSTGRES_PASSWORD` | Docker Compose | PostgreSQL password used to build the API/worker connection string | required in root `.env` |
+| `POSTGRES_DB` | Docker Compose | PostgreSQL database name | required in root `.env` |
 
-The API listens on `127.0.0.1:3000`; host and port are set in `api/src/server.ts`.
+The API binds to `0.0.0.0:3000` so it is reachable inside the container; Docker Compose publishes it on host port `3000`.
 
 ## Project structure
 
 ```text
 distributed-web-crawler/
+├── docker-compose.yml       # API, worker, Redis and PostgreSQL services
 ├── api/
+│   ├── Dockerfile           # Multi-stage API image
+│   ├── .dockerignore
 │   ├── prisma/              schema and migrations
 │   └── src/
 │       ├── server.ts        Fastify routes
 │       └── lib/             prisma client, queue producer, URL normalization
 └── worker/
+    ├── Dockerfile           # Multi-stage worker image
+    ├── .dockerignore
     ├── prisma/              schema (kept in sync with the API)
     └── src/
         ├── worker.ts        job processor and shutdown handling
