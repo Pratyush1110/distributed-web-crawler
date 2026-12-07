@@ -502,6 +502,62 @@ flowchart LR
 
 Try it by pressing `Ctrl+C` in the worker terminal and watching the shutdown events.
 
+## Horizontal Scaling
+
+The crawler supports horizontal scaling through multiple worker processes
+consuming jobs from a shared BullMQ queue backed by Redis.
+
+### Architecture
+
+- API submits crawl jobs to the shared Redis queue.
+- Multiple worker processes consume jobs independently.
+- PostgreSQL provides shared persistent storage.
+- Redis coordinates job distribution and domain-level rate limiting.
+- Each worker exposes its own Prometheus metrics endpoint.
+
+### Scaling Test
+
+Tested with three concurrent worker processes:
+
+| Worker | Metrics Port |
+|--------|--------------|
+| Worker 1 | 9464 |
+| Worker 2 | 9465 |
+| Worker 3 | 9466 |
+
+Test configuration:
+- Website: https://books.toscrape.com/
+- Maximum depth: 2
+- Maximum pages: 50
+
+Results:
+
+| Metric | Result |
+|--------|--------|
+| Crawl status | COMPLETED |
+| Pages crawled | 50 |
+| Pages queued | 0 |
+| Pages failed | 0 |
+| Workers processing jobs | 3 |
+
+All three workers successfully consumed jobs from the shared queue
+and persisted results to PostgreSQL.
+
+### Running Multiple Workers
+
+Start each worker in a separate terminal:
+
+Worker 1:
+`set "METRICS_PORT=9464" && npm run dev`
+
+Worker 2:
+`set "METRICS_PORT=9465" && npm run dev`
+
+Worker 3:
+`set "METRICS_PORT=9466" && npm run dev`
+
+Each worker exposes metrics at `/metrics` on its assigned port.
+
 ## Configuration
 
 Each service reads its own `.env` file. Never commit real `.env` files or credentials.
