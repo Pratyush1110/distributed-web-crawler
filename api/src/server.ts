@@ -3,6 +3,10 @@ import Fastify from "fastify";
 import { prisma } from "./lib/prisma.js";
 import { normalizeUrl } from "./lib/url.js";
 import { crawlQueue } from "./lib/queue.js";
+import {
+  validatePublicUrl,
+  SsrfError,
+} from "./lib/ssrf.js";
 
 const app = Fastify({
   logger: true,
@@ -127,19 +131,15 @@ app.post("/crawl", async (request, reply) => {
   let normalizedStartUrl: string;
 
   try {
-    const parsedUrl = new URL(body.startUrl);
-
-    if (
-      parsedUrl.protocol !== "http:" &&
-      parsedUrl.protocol !== "https:"
-    ) {
+    await validatePublicUrl(body.startUrl);
+    normalizedStartUrl = normalizeUrl(body.startUrl);
+  } catch (error) {
+    if (error instanceof SsrfError) {
       return reply.status(400).send({
-        error: "startUrl must use HTTP or HTTPS",
+        error: error.message,
       });
     }
 
-    normalizedStartUrl = normalizeUrl(body.startUrl);
-  } catch {
     return reply.status(400).send({
       error: "startUrl must be a valid URL",
     });

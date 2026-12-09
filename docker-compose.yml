@@ -68,9 +68,4 @@ services:
 
 volumes:
   postgres_data:
-    external: true
-    name: d4f7da2823055d2354e4e1ee83b201ef7c3d02ee28538430ca477123301e63aa
-
   redis_data:
-    external: true
-    name: daeb6f13c4d0d2c9ea396c24d9a408daf87c71474d9719529867db70852ae279
